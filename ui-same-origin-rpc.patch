@@ -1,0 +1,136 @@
+diff --git a/ui/src/core/embedder/default_plugins.ts b/ui/src/core/embedder/default_plugins.ts
+index 0008eac4cc..03dcf51bbe 100644
+--- a/ui/src/core/embedder/default_plugins.ts
++++ b/ui/src/core/embedder/default_plugins.ts
+@@ -20,7 +20,7 @@
+ // - Follow naming conventions for tracks and plugins.
+ // - Not directly rely on any other plugins.
+ // - Be approved by one of Perfetto UI owners.
+-export const defaultPlugins = [
++export const allDefaultPlugins = [
+   'com.android.AndroidAnr',
+   'com.android.AndroidClientServer',
+   'com.android.AndroidCujs',
+@@ -109,3 +109,13 @@ export const defaultPlugins = [
+   'org.kernel.SuspendResumeLatency',
+   'org.kernel.Wattson',
+ ];
++
++// A host page that only ever looks at one kind of trace can narrow the default
++// set: every plugin left out skips its onTraceLoad queries, which is the bulk
++// of the work between "trace loaded" and a usable timeline. This filters the
++// list rather than replacing it, so an id that no longer exists is inert, and
++// a plugin the user enabled by hand still wins via its feature flag.
++const wanted = window.PERFETTO_PLUGINS;
++export const defaultPlugins = wanted
++  ? allDefaultPlugins.filter((id) => wanted.includes(id))
++  : allDefaultPlugins;
+diff --git a/ui/src/frontend/index.ts b/ui/src/frontend/index.ts
+index a183798f49..cee89d21fb 100644
+--- a/ui/src/frontend/index.ts
++++ b/ui/src/frontend/index.ts
+@@ -147,6 +147,12 @@ function setupContentSecurityPolicy() {
+       ];
+     }
+   }
++  // A self-hosted UI may reverse-proxy the RPC websocket on its own origin.
++  rpcPolicy = rpcPolicy.concat([
++    `ws://${location.host}`,
++    `wss://${location.host}`,
++  ]);
++
+   const policy = {
+     'default-src': [
+       `'self'`,
+@@ -489,6 +495,12 @@ function onCssLoaded(app: AppImpl) {
+ // images) have been loaded.
+ function onWindowLoaded() {
+   // These two functions cause large network fetches and are not load bearing.
++  if (window.PERFETTO_AUTO_RPC) {
++    // A host-side trace_processor serves every query, so the wasm engine (13MB
++    // to fetch and compile) is dead weight, and precaching the versioned assets
++    // (~65MB, wasm included) buys nothing when they come off local disk.
++    return;
++  }
+   AppImpl.instance.serviceWorkerController.install();
+   warmupWasmWorker();
+ }
+diff --git a/ui/src/frontend/rpc_http_dialog.ts b/ui/src/frontend/rpc_http_dialog.ts
+index 9d46302f1f..a9a8c9fc8f 100644
+--- a/ui/src/frontend/rpc_http_dialog.ts
++++ b/ui/src/frontend/rpc_http_dialog.ts
+@@ -206,6 +206,12 @@ export async function checkHttpRpcConnection(): Promise<void> {
+     // If a trace is already loaded in the trace processor (e.g., the user
+     // launched trace_processor_shell -D trace_file.pftrace), prompt the user to
+     // initialize the UI with the already-loaded trace.
++    if (window.PERFETTO_AUTO_RPC === true) {
++      // This RPC server was started for this trace alone, so there is nothing
++      // to disambiguate.
++      AppImpl.instance.openTraceFromHttpRpc();
++      return;
++    }
+     const result = await showDialogToUsePreloadedTrace(tpStatus);
+     switch (result) {
+       case PreloadedDialogResult.Dismissed:
+diff --git a/ui/src/trace_processor/http_rpc_engine.ts b/ui/src/trace_processor/http_rpc_engine.ts
+index 5843854c14..fb47accd56 100644
+--- a/ui/src/trace_processor/http_rpc_engine.ts
++++ b/ui/src/trace_processor/http_rpc_engine.ts
+@@ -20,6 +20,21 @@ import {EngineBase} from '../trace_processor/engine';
+ 
+ const RPC_CONNECT_TIMEOUT_MS = 2000;
+ 
++declare global {
++  interface Window {
++    // Set when the UI is self-hosted behind a single port and the RPC is
++    // reverse-proxied on the same origin, rather than reachable directly on
++    // 127.0.0.1. Overrides host, port and path.
++    PERFETTO_RPC_BASE_URL?: string;
++    // Set when the RPC server was started for one specific trace, so there is
++    // nothing to ask the user about when a preloaded trace is detected.
++    PERFETTO_AUTO_RPC?: boolean;
++    // Narrows the plugins enabled by default to this list (see
++    // core/embedder/default_plugins.ts).
++    PERFETTO_PLUGINS?: ReadonlyArray<string>;
++  }
++}
++
+ export interface HttpRpcState {
+   connected: boolean;
+   status?: protos.StatusResult;
+@@ -48,7 +63,7 @@ export class HttpRpcEngine extends EngineBase {
+     assertIsArrayBufferView(data);
+     if (this.websocket === undefined) {
+       if (this.disposed) return;
+-      const wsUrl = `ws://${HttpRpcEngine.hostAndPort}/websocket`;
++      const wsUrl = `${HttpRpcEngine.rpcBaseUrl.replace(/^http/, 'ws')}websocket`;
+       this.websocket = new WebSocket(wsUrl);
+       this.websocket.onopen = () => this.onWebsocketConnected();
+       this.websocket.onmessage = (e) => this.onWebsocketMessage(e);
+@@ -111,7 +126,7 @@ export class HttpRpcEngine extends EngineBase {
+   }
+ 
+   static async checkConnection(): Promise<HttpRpcState> {
+-    const RPC_URL = `http://${HttpRpcEngine.hostAndPort}/`;
++    const RPC_URL = HttpRpcEngine.rpcBaseUrl;
+     const httpRpcState: HttpRpcState = {connected: false};
+     console.info(
+       `It's safe to ignore the ERR_CONNECTION_REFUSED on ${RPC_URL} below. ` +
+@@ -143,6 +158,17 @@ export class HttpRpcEngine extends EngineBase {
+     return `127.0.0.1:${HttpRpcEngine.rpcPort}`;
+   }
+ 
++  // Where the RPC lives. Same-origin (and possibly under a path prefix) when
++  // PERFETTO_RPC_BASE_URL is set, otherwise the local default port. Always
++  // ends with a '/'.
++  static get rpcBaseUrl(): string {
++    const override = window.PERFETTO_RPC_BASE_URL;
++    if (override !== undefined && override !== '') {
++      return override.endsWith('/') ? override : `${override}/`;
++    }
++    return `http://${HttpRpcEngine.hostAndPort}/`;
++  }
++
+   [Symbol.dispose]() {
+     this.disposed = true;
+     this.connected = false;

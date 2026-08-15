@@ -1,0 +1,4 @@
+# Upstream Perfetto commit this tool is built and tested against.
+# The UI and trace_processor must come from the same commit: they share a
+# versioned SQL schema, so mixing builds breaks queries whose schema moved.
+60f2040a8ef4514df1b419293928dd29c4b43b2b

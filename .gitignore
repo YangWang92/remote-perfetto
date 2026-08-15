@@ -1,0 +1,20 @@
+# Upstream Perfetto checkout + build output (fetched by scripts/setup.sh, ~7GB)
+third_party/perfetto/
+
+# Downloaded trace_processor bootstrapper
+bin/
+
+# Runtime state and per-instance trace_processor logs
+instances.json
+run/
+
+# Machine-specific settings (trace root, port) and a local trace directory
+local.env
+traces/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Personal notes, not part of the project
+docs/
