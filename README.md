@@ -46,7 +46,9 @@ copies trace bytes to the browser, and only when you ask for it.
 **Instances look after themselves.** They are spawned on demand, survive a
 server restart, are reaped after being idle (default 2h) and respawn on the next
 visit. The browser shows `parsing trace...` until `trace_processor` is ready, and
-if a trace is unreadable it shows the reason, e.g. `GZIP stream incomplete,
+the tab of a freshly launched instance opens only at that point: Perfetto has
+nothing to show while the trace is still being parsed. If a trace is unreadable
+the reason is shown instead and no tab is opened, e.g. `GZIP stream incomplete,
 trace is likely corrupt` for a profile that was killed mid-write.
 
 **Pages load quickly**, which matters when the browser reaches the server

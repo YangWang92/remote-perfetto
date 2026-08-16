@@ -521,6 +521,9 @@ footer a:hover{text-decoration:underline}
 
 <script>
 let TRACES = [], INSTS = [], SEL = new Set();
+// Instances launched from this page that still have to finish parsing.
+const WAITING = new Set();
+let NOTE = '';
 // Folders start collapsed; a filter opens whatever it matches.
 let EXPANDED = new Set();
 let AUTO_EXPANDED = false;
@@ -736,6 +739,17 @@ function syncSel() {
   $('go').disabled = n === 0;
   $('gomerge').disabled = n < 2;
   $('name').placeholder = n > 1 ? 'name prefix (optional)' : 'instance name (optional)';
+  updateHint();
+}
+
+function updateHint() {
+  if (NOTE) { $('hint').textContent = NOTE; return; }
+  if (WAITING.size) {
+    $('hint').textContent = WAITING.size +
+      ' instance(s) still parsing; each tab opens once its trace is loaded';
+    return;
+  }
+  const n = SEL.size;
   $('hint').textContent = n > 1
     ? 'separate: ' + n + ' instances - merged: one timeline with all ' + n
     : '';
@@ -772,9 +786,11 @@ async function launch(merge) {
     body: JSON.stringify({traces: [...SEL], merge,
                           name: $('name').value.trim() || null})});
   const created = await r.json();
-  SEL.clear(); $('name').value = '';
+  SEL.clear(); $('name').value = ''; NOTE = '';
+  // Perfetto has nothing to show until trace_processor has parsed the trace,
+  // so the tab is opened later, by openWhenReady().
+  for (const c of (created.created || [])) { WAITING.add(c.name); }
   await refresh();
-  for (const c of (created.created || [])) { window.open('/' + c.name, '_blank'); }
 }
 $('go').onclick = () => launch(false);
 $('gomerge').onclick = () => launch(true);
@@ -785,6 +801,7 @@ async function refresh() {
     fetch('api/instances').then((r) => r.json()),
   ]);
   TRACES = t; INSTS = i;
+  openWhenReady();
   if (FIRST_LOAD) {
     FIRST_LOAD = false;
     // Show the runs straight away, but keep their contents folded.
@@ -795,10 +812,31 @@ async function refresh() {
   renderInsts(); renderRows(); syncSel();
 }
 
+// A tab is opened only once its instance reports 'ready': before that the
+// Perfetto page would connect to a trace_processor that has no trace yet and
+// come up empty. An instance that dies while parsing is dropped, not opened.
+function openWhenReady() {
+  if (!WAITING.size) { updateHint(); return; }
+  for (const it of INSTS) {
+    if (!WAITING.has(it.name)) { continue; }
+    if (it.state === 'ready') {
+      WAITING.delete(it.name);
+      if (!window.open('/' + it.name, '_blank')) {
+        NOTE = 'popup blocked - open /' + it.name + ' from the list above';
+      }
+    } else if (it.state === 'exited') {
+      WAITING.delete(it.name);
+      NOTE = it.name + ' failed to parse; see the error in the list above';
+    }
+  }
+  updateHint();
+}
+
 async function pollInstances() {
   try {
     INSTS = await fetch('api/instances').then((r) => r.json());
     renderInsts();
+    openWhenReady();
   } catch (e) { /* server restarting; try again next tick */ }
 }
 refresh();

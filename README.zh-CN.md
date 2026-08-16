@@ -40,8 +40,9 @@
   对齐，方便横向对比。
 
 **实例自己会照顾自己**：按需拉起，服务重启后不丢；空闲超时（默认 2 小时）会被回收，下次访问
-自动重新拉起。`trace_processor` 就绪之前页面显示 `parsing trace...`；trace 读不了的时候会
-直接把原因显示出来，比如写到一半被杀掉的 profile 会报
+自动重新拉起。`trace_processor` 就绪之前页面显示 `parsing trace...`，新建的实例也要等到这时
+才会自动打开标签页——trace 还在解析时 Perfetto 是打不开的。trace 读不了的时候不会开标签页，
+而是直接把原因显示出来，比如写到一半被杀掉的 profile 会报
 `GZIP stream incomplete, trace is likely corrupt`。
 
 **页面打开得快**，这一点在通过隧道访问时特别重要：
